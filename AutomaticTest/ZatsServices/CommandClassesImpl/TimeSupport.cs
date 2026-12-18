@@ -101,8 +101,11 @@ namespace Zats.Services
                     }
                     else if (command[1] == COMMAND_CLASS_TIME_V3.TIME_OFFSET_SET.ID && isHandlingAllowed)
                     {
-                        // Not supported
-                        ResultForSv = SvResultNames.Failed;
+                        // Not supported: FAIL at the highest scheme
+                        // CC:006C.01.01.11.00F Undefined: Supervision answers NO_SUPPORT if not received with the highest scheme
+                        ResultForSv = IsReceivedWithHighestScheme(scheme, "TIME_OFFSET_SET")
+                            ? SvResultNames.Failed
+                            : SvResultNames.Undefined;
                     }
 
 
@@ -153,10 +156,20 @@ namespace Zats.Services
                 return true;
             }
 
-            SupportDelegates?.LogMessage?.Invoke(LogLocation.Frontend, LogLevel.Info, string.Format(
-                "{0} CC @ {1}: {2} ignored, received with scheme {3} instead of the highest granted scheme {4}",
-                CommandClassShortName, EndPointName, commandName, scheme, highestScheme));
+            LogToHost(LogLevel.Info, string.Format(
+                "{0} ignored, received with scheme {1} instead of the highest granted scheme {2}",
+                commandName, scheme, highestScheme));
             return false;
+        }
+
+        // The one logging path of this CC: logged to the frontend of the host (SupportDelegates.LogMessage, wired by
+        // the EDE only) and always into the test report or backend console, regardless of the log level.
+        private void LogToHost(LogLevel level, string message)
+        {
+            SupportDelegates?.LogMessage?.Invoke(LogLocation.Frontend, level,
+                $"{CommandClassShortName} CC @ {EndPointName}: {message}");
+            CommandClassSupportUtils.ReportAddLog(Math.Max(SupportData.LogLevel, 1), "{0} CC @ {1}: {2}",
+                CommandClassShortName, EndPointName, message);
         }
 
         private SvResultNames HandleTimeSet(COMMAND_CLASS_TIME_V3.TIME_SET command, NodeTag sendSrcNode)
@@ -315,15 +328,18 @@ namespace Zats.Services
             byte[] command = new COMMAND_CLASS_TIME_V3.TIME_GET();
             NodeTag destinationNodeTag = new NodeTag(destinationNodeId);
 
-            CommandClassSupportUtils.ReportAddLog(SupportData.LogLevel,
-                        "{0} CC @ {1}: TIME_GET to NodeId {2} (scheme {3}) prepared",
-                        CommandClassShortName, EndPointName, destinationNodeId, scheme);
-
+            // SendCommand sends asynchronously without a completion callback: the frame is only queued here
             SendCommand(command, destinationNodeTag, scheme);
 
-            CommandClassSupportUtils.ReportAddLog(SupportData.LogLevel,
-                        "{0} CC @ {1}: TIME_GET to NodeId {2} (triggered) sent",
-                        CommandClassShortName, EndPointName, destinationNodeId);
+            LogToHost(LogLevel.Info, string.Format("TIME_GET to NodeId {0} (scheme {1}) queued", destinationNodeId, scheme));
+
+            if (Version >= 3 && scheme != ReportDevice.Network.GetHighestSecurityScheme())
+            {
+                // CC:008A.03.00.41.001: a Time Report answering below the highest granted scheme is ignored
+                LogToHost(LogLevel.Info, string.Format(
+                    "TIME_GET uses scheme {0} below the highest granted scheme {1}: a Time Report received with scheme {0} is ignored, so the time does not sync",
+                    scheme, ReportDevice.Network.GetHighestSecurityScheme()));
+            }
         }
 
         public override void StartEmulation()
